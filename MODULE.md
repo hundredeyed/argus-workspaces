@@ -195,7 +195,8 @@ curl -s -X POST -H "Authorization: Bearer $(argus token)" \
 
 Start it. The answer streams as hvmd gives it (`application/x-ndjson`): each hook output line as `{log}`, then the
 workspace as `{workspace}`, or `{error}` when the start failed. The status is 200 either way once the stream has begun,
-so read the last line:
+so read the last line. (The answer's schema also lists `unchanged`: hvmd's event type sets it only for a secrets
+delivery that changed nothing, so a start never sends it.)
 
 ```sh
 curl -sN -X POST -H "Authorization: Bearer $(argus token)" http://127.0.0.1:7700/api/workspaces/ws/demo/start
@@ -268,12 +269,15 @@ The messages:
 - from the server, text, JSON: `{"started":true}` once the command runs, `{"stderr":"<base64>"}` for its stderr, and
   at the end `{"exit":<code>}` or `{"error":"<why>"}`, after which the server closes with 1000;
 - to the server, binary: the command's stdin;
-- to the server, text, JSON: `{"resize":[cols,rows]}` and `{"eof":true}` (closes its stdin). Any other text closes
-  the socket with 1003.
+- to the server, text, JSON: `{"resize":[cols,rows]}` and `{"eof":true}` (closes its stdin). Text that is not JSON,
+  a JSON array, and an object with neither `"eof":true` nor a `resize` array close the socket with 1003. JSON that is
+  not an object (a number, a string, `null`) and a `resize` whose first two items are not both numbers are ignored.
 
 Messages sent before `{"started":true}` are kept and delivered once the command runs, in order. When the
 command cannot start, the server sends `{"error":{"statusCode":...,"code":...,"error":...,"message":...}}` and closes
-with 1013 when the host cannot be reached (503), else 1008. Closing the socket ends the command.
+with 1013 when the host cannot be reached (503), else 1008; an unexpected failure is
+`{"statusCode":500,"code":"WORKSPACES_INTERNAL","error":"Internal Server Error","message":"internal error"}`. Closing
+the socket ends the command.
 
 A browser cannot set the `Authorization` header on a WebSocket, so it offers the token as the subprotocol
 `argus-token.<token>` beside one more protocol, which the server selects. In Node 26, which has `WebSocket` built in:
@@ -367,7 +371,7 @@ try {
 The type is `WorkspacesApi`, added to `ArgusModules`. Refusals are `HvmdError`s, with `statusCode`, `code` and
 `message` as the error answers above show them; the module exports `HvmdError` as a type only, so check `err.code`
 rather than `instanceof`. A call naming a context hvm does not know fails with 404 `WORKSPACES_UNKNOWN_CONTEXT`.
-`list`, `get`, `exec` and `hvmd` reject with these errors, never throw them. None of them touches a store.
+`list`, `get`, `exec`, `apply` and `hvmd` reject with these errors, never throw them. None of them touches a store.
 
 ```ts
 contexts(): HvmContext[]
@@ -393,7 +397,8 @@ exec(name: string, command: ExecCommand, context?: string): Promise<ExecResult>
 ```
 
 Runs a command in a running workspace to its end, as `POST /ws/<name>/exec` does, and resolves with its result, read
-as shown under Examples. Rejects with an `HvmdError` when the command cannot start (404, 409 not running, 503). No size
+as shown under Examples. Rejects with an `HvmdError` when the command cannot start (404, 409 not running, 503), and
+with 400 `WORKSPACES_BAD_REQUEST` when both or neither of `argv` and `line` are given. No size
 limit applies to `stdin` here beyond memory; `stdout` and `stderr` are cut at 8 MiB each.
 
 ```ts
@@ -411,7 +416,8 @@ command line cannot be run. It resolves secret sources on the Argus server's mac
 hvmd(method: string, path: string, opts?: { context?: string; body?: unknown }): Promise<unknown>
 ```
 
-A call to any route of hvmd's own API (`api/api.go` in hvm), `path` under `/v1` with its query, `body` sent as JSON.
+A call to any route of hvmd's own API (`api/api.go` in hvm), `path` the full path, starting `/v1/`, with its query
+(it is sent as given: `/workspaces` is not a route), `body` sent as JSON.
 Resolves with the answer parsed as JSON, or `null` for an empty one. Rejects with an `HvmdError` carrying hvmd's status
 and message (codes as under Failure modes). It is for answers that are one JSON value: the answer of a streamed route
 (`start`, `logs`) is not, and parsing it rejects with a `SyntaxError`. It sends no `Upgrade`, so the routes that need
@@ -463,8 +469,8 @@ The module keeps nothing of its own: no store, no state between requests. What i
 - hvm's contexts file, read on each request; `POST /contexts`, `PUT /contexts/current` and `DELETE /contexts/<name>`
   change it through `hvm context`.
 - For each apply or secrets call, a folder `argus-hvm-XXXXXX` in the system's temporary folder, readable by the
-  server's user only, holding `hvm.yaml`, `Dockerfile.hvm` and `hvm.secrets.yaml` (mode 0600) while hvm runs, removed
-  after.
+  server's user only (mode 0700), holding while hvm runs `hvm.yaml` (0644), `Dockerfile.hvm` (0644; apply only, a
+  secrets call writes none) and, when sent, `hvm.secrets.yaml` (0600), removed after.
 - ssh's control sockets, `/tmp/argus-hvm-%C` with the default `sshOptions`, one per host, gone five minutes after
   their last use.
 
@@ -473,8 +479,11 @@ are hvm's, so the `hvm` command line sees the same ones.
 
 ## Failure modes
 
-- **Start**: the module reaches nothing when it starts, needs no store and no module, and starts unless its settings
-  do not fit the schema (then every path under `/api/workspaces/` answers 503 `ARGUS_MODULE_FAILED`).
+- **Start**: the module reaches nothing when it starts and needs no store and no module. It fails to start when its
+  settings do not fit the schema, or when Node cannot find its own dependency `yaml`. That belongs in
+  `modules/workspaces/node_modules`, where `argus install` and `argus update` put it (for a clone made by hand, run
+  `npm install` in its folder); the core does not provide it, though a core installed with its development tools
+  happens to have a copy. Then every path under `/api/workspaces/` answers 503 `ARGUS_MODULE_FAILED`.
 - **A host that cannot be reached**: 503 `WORKSPACES_UNAVAILABLE`, with ssh's own reason:
   `cannot reach hvmd of context aperture: ssh: connect to host hvm.example.com port 22: Connection refused`; for
   `default`, `hvmd of context default: connect ENOENT /run/hvm/hvmd.sock`. On the exec WebSocket it closes with 1013.
@@ -485,10 +494,15 @@ are hvm's, so the `hvm` command line sees the same ones.
 - **hvmd's refusals** keep hvmd's status and message: 400 `WORKSPACES_BAD_REQUEST`, 403 `WORKSPACES_FORBIDDEN`, 404
   `WORKSPACES_NOT_FOUND` (`no such workspace: nope`), 409 `WORKSPACES_CONFLICT` (wrong state, busy, a name taken), 5xx
   `WORKSPACES_HVMD_FAILED` (502 when the guest or a hook failed), any other status `WORKSPACES_<status>`.
-- **Unknown context**: 404 `WORKSPACES_UNKNOWN_CONTEXT`, naming the contexts there are.
+- **Unknown context**: 404 `WORKSPACES_UNKNOWN_CONTEXT`, naming the contexts there are. When `$HVM_CONTEXT` or the
+  contexts file's `current` names a context that does not exist, no context is current: `GET /contexts` marks none,
+  and every request without `?context=` answers this 404 with the message `no hvm context "" (there is ...)`. Name
+  the context with `?context=`, or fix the current one with `PUT /contexts/current` (which cannot help while
+  `$HVM_CONTEXT` is set).
 - **Bad input**: 400 `FST_ERR_VALIDATION` from the schemas (a workspace name that is not a DNS label, a `grace` that is
-  not a duration); 400 `WORKSPACES_BAD_REQUEST` for an exec without exactly one of `argv` and `line`, a refused `hvm.yaml`, or
-  `hvm context` refusing (its message without `hvm: `).
+  not one whole number followed by `ms`, `s`, `m` or `h`: `1m30s` and `1.5s` are refused); 400
+  `WORKSPACES_BAD_REQUEST` for an exec without exactly one of `argv` and `line`, a refused `hvm.yaml`, or `hvm context`
+  refusing (its message without `hvm: `).
 - **Sizes**: the apply and secrets bodies up to 4 MiB, each file's text up to 1 Mi characters; an exec's body up to
   12 MiB, its `stdin` up to 8 Mi characters; every other body up to the server's 1 MiB (413
   `FST_ERR_CTP_BODY_TOO_LARGE`). Exec's `stdout` and `stderr` are

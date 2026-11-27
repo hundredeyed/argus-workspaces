@@ -158,7 +158,12 @@ const Event = Type.Object(
     log: Type.Optional(Type.String({ description: 'A line of build or hook output.' })),
     workspace: Type.Optional(Workspace),
     error: Type.Optional(Type.String()),
-    unchanged: Type.Optional(Type.Boolean()),
+    unchanged: Type.Optional(
+      Type.Boolean({
+        description:
+          "In hvmd's event type for a secrets delivery that found the secrets as stored and changed nothing; a start never sends it.",
+      }),
+    ),
   },
   {
     description:
@@ -173,7 +178,8 @@ export const StopQuery = Type.Object(
     grace: Type.Optional(
       Type.String({
         pattern: '^[0-9]+(ms|s|m|h)$',
-        description: 'How long the guest has to shut down, a Go duration; default 10s.',
+        description:
+          'How long the guest has to shut down: one whole number followed by ms, s, m or h (30s, 2m); default 10s.',
       }),
     ),
   },
@@ -242,8 +248,7 @@ export const Exec = Type.Object(
     stdin: Type.Optional(
       Type.String({
         maxLength: 8 << 20,
-        description:
-          "Its standard input, as text. The server's body limit (1 MiB for the whole request) is reached first.",
+        description: 'Its standard input, as text, up to 8 Mi characters; the whole request body may be up to 12 MiB.',
       }),
     ),
     timeoutMs: Type.Optional(

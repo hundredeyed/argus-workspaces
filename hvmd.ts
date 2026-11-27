@@ -93,7 +93,7 @@ function dial(context: HvmContext, transport: Transport): Duplex {
 
 export interface RequestOptions {
   method: string
-  path: string // under /v1, with its query
+  path: string // the full path, starting /v1/, with its query
   body?: unknown // sent as JSON
   upgrade?: string // an Upgrade token: the answer is the switched connection
 }

@@ -1,7 +1,7 @@
 # argus-workspaces
 
 The `workspaces` module of [Argus](https://github.com/hundredeyed/argus), a tiny server for AI, built like vim. Version
-0.1.0; it works with Argus ^0.2.0.
+0.1.1; it works with Argus ^0.2.0.
 
 workspaces from [hvm](https://github.com/kenaucly/hvm), Firecracker microVMs built from a Dockerfile, on any host hvm knows. The hosts are hvm's own contexts (`hvm context ls`): every request picks one with `?context=`, else the current one, and `PUT /api/workspaces/contexts/current` switches it, for the hvm command line too. hvmd is reached as hvm reaches it, over `ssh -T HOST hvm dial-stdio`, with the ssh keys of the user the server runs as. `POST /api/workspaces/apply` takes `hvm.yaml` and `Dockerfile.hvm` as text and runs `hvm apply` on them; `/api/workspaces/ws/<name>/...` inspects, starts, stops, suspends, restores and removes a workspace, and runs commands in it (`exec`, and a WebSocket with a terminal); snapshots, secrets and the console log too. Other modules get the same as `app.modules.workspaces`.
 

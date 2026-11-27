@@ -84,7 +84,8 @@ export interface ExecCommand {
 export interface WorkspacesApi {
   // hvm's contexts; `current` marks the one used when none is named.
   contexts(): HvmContext[]
-  // A call to hvmd's own API (api/api.go in hvm), path under /v1, answered as JSON. Rejects with an HvmdError.
+  // A call to hvmd's own API (api/api.go in hvm), answered as JSON; path is the full path, starting /v1/, sent as
+  // given. Rejects with an HvmdError.
   hvmd(method: string, path: string, opts?: { context?: string; body?: unknown }): Promise<unknown>
   list(context?: string): Promise<unknown>
   get(name: string, context?: string): Promise<unknown>
@@ -634,7 +635,12 @@ function routes(app: ArgusApp, d: Deps): void {
         const answer =
           err instanceof HvmdError
             ? refusal(err)
-            : { statusCode: 500, code: 'WORKSPACES_INTERNAL', message: 'internal error' }
+            : {
+                statusCode: 500,
+                code: 'WORKSPACES_INTERNAL',
+                error: 'Internal Server Error',
+                message: 'internal error',
+              }
         close(answer.statusCode === 503 ? 1013 : 1008, { error: answer })
       }
     },
