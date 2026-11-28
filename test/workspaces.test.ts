@@ -8,7 +8,7 @@ import { afterEach, test } from 'node:test'
 import type { FastifyInstance } from 'fastify'
 
 import { buildServer } from '../../../src/server.ts'
-import { TOKEN, auth, makeModules, status, testConfig, within } from '../../../test/helpers.ts'
+import { auth, makeModules, onlyModules, status, testConfig, TOKEN, within } from '../../../test/helpers.ts'
 import { FAKE_HVM, FAKE_SSH, fakeHvmd } from './fake-hvm.ts'
 import type { FakeHvmd } from './fake-hvm.ts'
 
@@ -87,12 +87,7 @@ async function rig(modulesDir = MODULES): Promise<Rig> {
   const app = await buildServer({
     config: testConfig({
       modulesDir,
-      modules: {
-        hello: { enabled: false, settings: {} },
-        notes: { enabled: false, settings: {} },
-        terminals: { enabled: false, settings: {} },
-        workspaces: { enabled: true, settings: { ssh, hvm, contextsFile: contexts } },
-      },
+      modules: onlyModules(MODULES, { workspaces: { ssh, hvm, contextsFile: contexts } }),
     }),
     token: TOKEN,
   })
