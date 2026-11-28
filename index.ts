@@ -275,6 +275,7 @@ function routes(app: ArgusApp, d: Deps): void {
       schema: {
         description:
           "hvm's contexts, the hosts it drives: default (hvmd on this machine) and every one added. current marks the one used without ?context=.",
+        agent: 'read',
         response: { 200: S.Contexts, ...errors },
       },
     },
@@ -354,6 +355,7 @@ function routes(app: ArgusApp, d: Deps): void {
       ...asItCame,
       schema: {
         description: "The versions of the context's hvmd and the VM parts it runs.",
+        agent: 'read',
         querystring: S.ContextQuery,
         response: { 200: S.Passed.Version, ...errors },
       },
@@ -367,6 +369,7 @@ function routes(app: ArgusApp, d: Deps): void {
       ...asItCame,
       schema: {
         description: "The context's workspaces, with their state, sizes and address (hvm ls).",
+        agent: 'read',
         querystring: S.ContextQuery,
         response: { 200: S.Passed.Workspaces, ...errors },
       },
@@ -381,6 +384,7 @@ function routes(app: ArgusApp, d: Deps): void {
       schema: {
         description:
           'One workspace in full (hvm inspect): state, last_error, address, hooks, pending hooks, env, workdir.',
+        agent: 'read',
         params: S.WorkspaceParams,
         querystring: S.ContextQuery,
         response: { 200: S.Passed.Workspace, ...errors },
@@ -417,6 +421,7 @@ function routes(app: ArgusApp, d: Deps): void {
       schema: {
         description:
           'Boots a workspace and runs its hooks (hvm start), answering as it goes: application/x-ndjson, each hook output line as {log}, then {workspace} running, or {error}. A suspended one resumes.',
+        agent: 'write',
         params: S.WorkspaceParams,
         querystring: S.ContextQuery,
         response: { 200: S.Passed.Event, ...errors },
@@ -432,6 +437,7 @@ function routes(app: ArgusApp, d: Deps): void {
       ...asItCame,
       schema: {
         description: 'Shuts a workspace down (hvm stop), giving the guest ?grace= (default 10s); answers it stopped.',
+        agent: 'write',
         params: S.WorkspaceParams,
         querystring: S.StopQuery,
         response: { 200: S.Passed.Workspace, ...errors },
@@ -450,6 +456,7 @@ function routes(app: ArgusApp, d: Deps): void {
       ...asItCame,
       schema: {
         description: 'Snapshots a running workspace to disk and frees its memory (hvm suspend); start resumes it.',
+        agent: 'write',
         params: S.WorkspaceParams,
         querystring: S.ContextQuery,
         response: { 200: S.Passed.Workspace, ...errors },
@@ -465,6 +472,7 @@ function routes(app: ArgusApp, d: Deps): void {
       ...asItCame,
       schema: {
         description: "Replaces a stopped workspace's disks, root and data, with a snapshot's (hvm restore).",
+        agent: 'write',
         params: S.WorkspaceParams,
         querystring: S.ContextQuery,
         body: S.Restore,
@@ -504,6 +512,7 @@ function routes(app: ArgusApp, d: Deps): void {
       schema: {
         description:
           "The workspace's console log (hvm logs), text/plain; with follow, the answer stays open and grows.",
+        agent: 'read',
         params: S.WorkspaceParams,
         querystring: S.LogsQuery,
         response: { 200: S.Passed.Logs, ...errors },
@@ -530,6 +539,7 @@ function routes(app: ArgusApp, d: Deps): void {
       schema: {
         description:
           'Runs a command in a running workspace to its end (hvm exec), as argv or a shell line, with stdin, env, user and folder, and answers its exit code, stdout and stderr (each up to 8 MiB).',
+        agent: 'write',
         params: S.WorkspaceParams,
         querystring: S.ContextQuery,
         body: S.Exec,
@@ -654,6 +664,7 @@ function routes(app: ArgusApp, d: Deps): void {
       ...asItCame,
       schema: {
         description: "The context's snapshots (hvm snapshot ls): label, source workspace, size, state.",
+        agent: 'read',
         querystring: S.ContextQuery,
         response: { 200: S.Passed.Snapshots, ...errors },
       },
@@ -668,6 +679,7 @@ function routes(app: ArgusApp, d: Deps): void {
       schema: {
         description:
           "Copies a workspace's disks to a labelled snapshot (hvm snapshot take); a running one pauses for the copy.",
+        agent: 'write',
         querystring: S.ContextQuery,
         body: S.TakeSnapshot,
         response: { 200: S.Passed.Snapshot, ...errors },
@@ -703,6 +715,7 @@ function routes(app: ArgusApp, d: Deps): void {
       ...asItCame,
       schema: {
         description: 'Makes a new, stopped workspace from a snapshot, with its spec and secrets (hvm clone).',
+        agent: 'write',
         params: S.SnapshotParams,
         querystring: S.ContextQuery,
         body: S.Clone,
@@ -732,6 +745,7 @@ function routes(app: ArgusApp, d: Deps): void {
       schema: {
         description:
           "Creates or updates a workspace from hvm.yaml and Dockerfile.hvm sent as text, as hvm apply does: plans, then builds, rebuilds, resizes, stores secrets and starts as needed, answering as it goes (application/x-ndjson: hvm's lines as {log, stream}, then {exit}, 0 when it all went). The two files are the whole build context; hvm.secrets.yaml, when sent, says where the secrets come from on the Argus server's machine.",
+        agent: 'write',
         querystring: S.ContextQuery,
         body: S.Apply,
         response: { 200: S.CliLine, ...errors },

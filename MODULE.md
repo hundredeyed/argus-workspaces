@@ -537,6 +537,12 @@ host and let the Dockerfile copy any of it into the image. The two files sent ar
 The temporary folder is readable by the server's user only, and is removed after each call. The module logs nothing of
 its own and never prints the token.
 
+AI agents (through the gateway that gives them the routes marked `schema.agent`) may call, with `read` on the module,
+`GET /api/workspaces/contexts`, `/version`, `/ws`, `/ws/:name`, `/ws/:name/logs` and `/snapshots`; with `write`, also
+`POST /api/workspaces/ws/:name/start`, `/stop`, `/suspend`, `/restore` and `/exec`, `POST /api/workspaces/snapshots`,
+`POST /api/workspaces/snapshots/:label/clone` and `POST /api/workspaces/apply`, on any workspace of any context. The
+editing of contexts, the deletes, `/secrets` and the exec WebSocket are not open to them.
+
 ## Not for
 
 - Copying a source tree into a workspace: there is no file transfer, and the build context is the two files. Clone the
