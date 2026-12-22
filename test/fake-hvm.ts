@@ -34,6 +34,7 @@ export interface FakeHvmd {
   execs: ExecRequest[]
   resizes: { rows: number; cols: number }[]
   closedExecs: number // exec connections that have closed
+  stallProbe?: boolean
   close(): Promise<void>
 }
 
@@ -188,6 +189,7 @@ export async function fakeHvmd(socket: string): Promise<FakeHvmd> {
       const request = JSON.parse(text) as ExecRequest
       session.request = request
       fake.execs.push(request)
+      if (fake.stallProbe && request.argv[0] === '/bin/df') return
       if (req.url?.startsWith('/v1/workspaces/demo/') !== true) {
         const body = '{"error":"no such workspace: nope"}'
         conn.end(
@@ -201,7 +203,15 @@ export async function fakeHvmd(socket: string): Promise<FakeHvmd> {
       const shell = request.argv[0] === 'sh' && request.argv[1] === '-c'
       const [program = '', ...args] = shell ? (request.argv[2] ?? '').split(' ') : request.argv
       session.program = program
-      if (program === 'echo') {
+      if (program === '/bin/df') {
+        conn.write(
+          frame(
+            STDOUT,
+            'Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/vda 10000 4000 5500 43% /\n/dev/vdb 10000 8075 1425 85% /home\n',
+          ),
+        )
+        conn.end(frame(EXIT, JSON.stringify({ code: 0 })))
+      } else if (program === 'echo') {
         conn.write(frame(STDOUT, `${args.join(' ')}\n`))
         conn.end(frame(EXIT, JSON.stringify({ code: 0 })))
       } else if (program === 'fail') {

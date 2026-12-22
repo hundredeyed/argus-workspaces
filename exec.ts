@@ -74,12 +74,15 @@ export async function startExec(
   name: string,
   exec: ExecRequest,
   handlers: ExecHandlers,
+  signal?: AbortSignal,
+  owner?: number,
 ): Promise<ExecSession> {
   const answer = await request(context, transport, {
     method: 'POST',
-    path: `/v1/workspaces/${encodeURIComponent(name)}/exec`,
+    path: `/v1/workspaces/${encodeURIComponent(name)}/exec` + (owner === undefined ? '' : '?owner=' + String(owner)),
     body: exec,
     upgrade: 'hvm-exec/2',
+    signal,
   })
   if (answer.kind === 'response') throw await failureOf(answer.response)
   const socket: Duplex = answer.socket
@@ -185,25 +188,33 @@ export async function runExec(
   transport: Transport,
   name: string,
   exec: ExecRequest,
-  opts: { stdin?: Buffer; timeoutMs?: number; signal?: AbortSignal },
+  opts: { stdin?: Buffer; timeoutMs?: number; signal?: AbortSignal; maxOutputBytes?: number; owner?: number },
 ): Promise<ExecResult> {
   const out: Buffer[] = []
   const err: Buffer[] = []
   let sizes = { out: 0, err: 0 }
   let truncated = false
   const keep = (into: Buffer[], key: 'out' | 'err') => (bytes: Buffer) => {
-    const room = MAX_OUTPUT - sizes[key]
+    const room = (opts.maxOutputBytes ?? MAX_OUTPUT) - sizes[key]
     if (bytes.length > room) truncated = true
     if (room <= 0) return
     into.push(bytes.subarray(0, room))
     sizes = { ...sizes, [key]: sizes[key] + Math.min(room, bytes.length) }
   }
   const { promise, resolve } = Promise.withResolvers<{ code: number | null; error: string | null }>()
-  const session = await startExec(context, transport, name, exec, {
-    stdout: keep(out, 'out'),
-    stderr: keep(err, 'err'),
-    end: resolve,
-  })
+  const session = await startExec(
+    context,
+    transport,
+    name,
+    exec,
+    {
+      stdout: keep(out, 'out'),
+      stderr: keep(err, 'err'),
+      end: resolve,
+    },
+    opts.signal,
+    opts.owner,
+  )
   if (opts.stdin !== undefined) session.write(opts.stdin)
   session.eof()
   const cut = { timedOut: false }
@@ -214,10 +225,13 @@ export async function runExec(
           cut.timedOut = true
           session.close()
         }, opts.timeoutMs)
-  opts.signal?.addEventListener('abort', () => {
+  const abort = () => {
     session.close()
-  })
+  }
+  if (opts.signal?.aborted) abort()
+  else opts.signal?.addEventListener('abort', abort, { once: true })
   const result = await promise
+  opts.signal?.removeEventListener('abort', abort)
   clearTimeout(timer)
   const { timedOut } = cut
   return {

@@ -520,3 +520,59 @@ test('the API rejects, never throws: an unknown context, a bad command', async (
   const { app } = await rig(modulesDir)
   assert.deepEqual((await get(app, '/api/caller/try')).json(), ['WORKSPACES_UNKNOWN_CONTEXT', 'WORKSPACES_BAD_REQUEST'])
 })
+
+test('guest disk reports use socket and SSH separately, preserve /ws and never start stopped guests', async () => {
+  const { app, fake } = await rig()
+  const route = '/api/workspaces/disks'
+  assert.equal((await app.inject({ url: route })).statusCode, 401)
+  assert.equal((await get(app, route + '?context=absent')).statusCode, 404)
+  const old = await get(app, '/api/workspaces/ws')
+  assert.equal(old.statusCode, 200)
+  assert.equal(fake.execs.length, 0)
+  const r = await get(app, route)
+  assert.equal(r.statusCode, 200, r.body)
+  assert.equal(r.headers['cache-control'], 'no-store')
+  const report = r.json<{
+    context: string
+    warningPercent: number
+    workspaces: { warning: boolean; disks: { mount: string; usePercent: number }[] }[]
+  }>()
+  assert.equal(report.context, 'box')
+  assert.equal(report.warningPercent, 85)
+  assert.equal(report.workspaces[0]?.warning, true)
+  assert.deepEqual(
+    report.workspaces[0].disks.map((d) => [d.mount, d.usePercent]),
+    [
+      ['/', 43],
+      ['/home', 85],
+    ],
+  )
+  assert.deepEqual(fake.execs, [{ argv: ['/bin/df', '-kP', '/', '/home'], dir: '/', user: '', env: ['LC_ALL=C'] }])
+  assert.equal((await get(app, route + '?context=box')).statusCode, 200)
+  assert.equal(fake.execs.length, 1)
+  assert.equal((await get(app, route + '?context=default')).statusCode, 200)
+  assert.equal(fake.execs.length, 2)
+  assert.equal((await get(app, '/api/workspaces/ws')).body, old.body)
+  await send(app, 'POST', '/api/workspaces/ws/demo/stop')
+  const stopped = await get(app, route)
+  assert.equal(stopped.json().workspaces[0].warning, null)
+  assert.equal(stopped.json().workspaces[0].disks[0].status, 'stale')
+  assert.equal(stopped.json().workspaces[0].disks[0].reason, 'not_running')
+  assert.equal(fake.execs.length, 2)
+  assert.ok(!fake.requests.some((req) => req.url.includes('/start')))
+})
+
+test('a guest that never upgrades the disk probe times out and releases its socket', { timeout: 10000 }, async () => {
+  const { app, fake } = await rig()
+  fake.stallProbe = true
+  const url = '/api/workspaces/disks?context=default'
+  const response = await get(app, url)
+  assert.equal(response.statusCode, 200, response.body)
+  const vm = response.json().workspaces[0]
+  assert.equal(vm.warning, null)
+  assert.equal(vm.disks[0].reason, 'timeout')
+  assert.equal(vm.disks[1].status, 'unavailable')
+  await until(() => fake.closedExecs === 1, 'closed probe')
+  assert.equal((await get(app, url)).statusCode, 200)
+  assert.equal(fake.execs.length, 1)
+})

@@ -92,6 +92,7 @@ function dial(context: HvmContext, transport: Transport): Duplex {
 }
 
 export interface RequestOptions {
+  signal?: AbortSignal
   method: string
   path: string // the full path, starting /v1/, with its query
   body?: unknown // sent as JSON
@@ -104,6 +105,7 @@ export function request(context: HvmContext, transport: Transport, opts: Request
   return new Promise((resolve, reject) => {
     const body = opts.body === undefined ? undefined : Buffer.from(JSON.stringify(opts.body))
     const req = http.request({
+      signal: opts.signal,
       createConnection: () => dial(context, transport),
       method: opts.method,
       path: opts.path,

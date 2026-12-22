@@ -14,6 +14,7 @@ import type { ApplyFlags, Files } from './apply.ts'
 import { runHvm } from './cli.ts'
 import { contextsFile, readContexts } from './contexts.ts'
 import type { HvmContext } from './contexts.ts'
+import { diskMonitor } from './disks.ts'
 import { runExec, startExec } from './exec.ts'
 import type { ExecRequest, ExecResult } from './exec.ts'
 import { HvmdError, call, failureOf, request as hvmdRequest } from './hvmd.ts'
@@ -361,6 +362,26 @@ function routes(app: ArgusApp, d: Deps): void {
       },
     },
     async (request, reply) => plain(() => hvmd(request.query.context, 'GET', '/v1/version'), reply),
+  )
+
+  const monitor = diskMonitor(d.transport)
+  app.addHook('onClose', async () => {
+    monitor.close()
+  })
+  app.get(
+    '/disks',
+    {
+      schema: {
+        description:
+          'Guest filesystem usage for every workspace in a context. Samples running guests only. Warns at 85% on any fresh disk.',
+        querystring: S.ContextQuery,
+        response: { 200: S.DiskReport, ...errors },
+      },
+    },
+    async (request, reply) => {
+      reply.header('Cache-Control', 'no-store')
+      return plain(() => monitor.report(d.contextOf(request.query.context)), reply)
+    },
   )
 
   app.get(

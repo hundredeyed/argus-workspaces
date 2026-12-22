@@ -219,6 +219,85 @@ curl -sN -H "Authorization: Bearer $(argus token)" 'http://127.0.0.1:7700/api/wo
 curl -s -X DELETE -H "Authorization: Bearer $(argus token)" 'http://127.0.0.1:7700/api/workspaces/ws/demo?force=true'
 ```
 
+### Guest disk usage for Nuit
+
+Call `GET /api/workspaces/disks?context=box` on each connected Argus server for each relevant HVM context.
+Omitting `context` selects that server's current context. Join to `GET /ws` by server, context and workspace
+`id`. An older server may return 404. Keep the workspace list usable if disk monitoring is unavailable.
+
+```sh
+curl -s -H "Authorization: Bearer $(argus token)" 'http://127.0.0.1:7700/api/workspaces/disks?context=box'
+```
+
+```json
+{
+  "context": "box",
+  "checkedAt": "2026-12-22T18:00:00.000Z",
+  "warningPercent": 85,
+  "workspaces": [
+    {
+      "id": "f3a9c2e1",
+      "name": "demo",
+      "state": "running",
+      "warning": true,
+      "disks": [
+        {
+          "mount": "/",
+          "totalBytes": 10240000,
+          "usedBytes": 8268800,
+          "availableBytes": 1459200,
+          "usePercent": 85,
+          "measuredAt": "2026-12-22T17:59:50.000Z",
+          "status": "fresh",
+          "reason": null
+        },
+        {
+          "mount": "/home",
+          "totalBytes": 1024000,
+          "usedBytes": 921600,
+          "availableBytes": 51200,
+          "usePercent": 95,
+          "measuredAt": "2026-12-22T17:58:50.000Z",
+          "status": "stale",
+          "reason": "timeout"
+        }
+      ]
+    },
+    {
+      "id": "b94ab106",
+      "name": "sleeping",
+      "state": "stopped",
+      "warning": null,
+      "disks": [
+        {
+          "mount": "/",
+          "totalBytes": null,
+          "usedBytes": null,
+          "availableBytes": null,
+          "usePercent": null,
+          "measuredAt": null,
+          "status": "unavailable",
+          "reason": "not_running"
+        }
+      ]
+    }
+  ]
+}
+```
+
+- Each VM has its root and any HVM data mount. Byte counts come from guest filesystems. Reserved blocks explain
+  why used plus available may be smaller than total. Like GNU df, percentage rounds up from
+  `100 * usedBytes / (usedBytes + availableBytes)`.
+- `warning` is true if **any fresh** disk is at least 85% full, false if **all** are fresh and below 85%,
+  otherwise null. Highlight only fresh disks at or above the threshold. A stale sample retains its own timestamp
+  and values. Unavailable fields are null. Never render missing data as zero.
+- `checkedAt` is the response time. `measuredAt` is the last successful observation, in UTC. Poll about once a
+  minute. Expire readings locally after 120 seconds even if requests stop. Suppress alerts if the server or
+  context disconnects. A failed refresh or a non-running VM invalidates freshness immediately.
+- `reason` is null for fresh samples. Other values include `not_running`, `pending`, `timeout`, `probe_failed`,
+  `mount_missing` and `expired`. A pending probe may finish after the response. Retry the GET after a few seconds.
+  Inventory errors use the existing HTTP error shape. Discard local alerts on inventory errors.
+
 ### Run a command to its end
 
 `POST /ws/<name>/exec` runs a command in a running workspace and answers when it ends. Give the command as `argv` (no
@@ -464,7 +543,8 @@ moves the `default` socket. Settings take effect when the server starts again.
 
 ## Storage
 
-The module keeps nothing of its own: no store, no state between requests. What it reads and leaves:
+Disk samples and retry times live in memory per HVM endpoint, context and VM ID. Restarting Argus clears them.
+Other storage belongs to hvm or is temporary.
 
 - hvm's contexts file, read on each request; `POST /contexts`, `PUT /contexts/current` and `DELETE /contexts/<name>`
   change it through `hvm context`.
@@ -478,6 +558,12 @@ The workspaces, their disks and the snapshots live on each host, kept by its hvm
 are hvm's, so the `hvm` command line sees the same ones.
 
 ## Failure modes
+
+The disks endpoint samples on demand. A guest failure affects only that VM or mount. The module runs at most three
+probes at once across contexts, at most once per minute per running VM. Inventory and each probe have separate
+four-second deadlines. After inventory, the response waits up to 4.5 seconds for probes. Remaining probes can
+finish in the background. Non-running workspaces never receive an exec. Only the authenticated operator route
+is exposed for this operation. Existing list and inspect requests never trigger sampling.
 
 - **Start**: the module reaches nothing when it starts and needs no store and no module. It fails to start when its
   settings do not fit the schema, or when Node cannot find its own dependency `yaml`. That belongs in

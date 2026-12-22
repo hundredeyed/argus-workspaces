@@ -387,3 +387,65 @@ export const Passed = {
   Snapshot: passed(Snapshot),
   Snapshots: passed(Snapshots),
 }
+
+const count = Type.Union([Type.Integer({ minimum: 0 }), Type.Null()])
+const disk = Type.Object({
+  mount: Type.String(),
+  totalBytes: count,
+  usedBytes: count,
+  availableBytes: count,
+  usePercent: count,
+  measuredAt: Type.Union([Type.String(), Type.Null()]),
+  status: Type.Union([Type.Literal('fresh'), Type.Literal('stale'), Type.Literal('unavailable')]),
+  reason: Type.Union([
+    Type.Null(),
+    Type.String({ enum: ['not_running', 'timeout', 'pending', 'probe_failed', 'mount_missing', 'expired'] }),
+  ]),
+})
+export const DiskReport = Type.Object(
+  {
+    context: Type.String(),
+    checkedAt: Type.String(),
+    warningPercent: Type.Integer(),
+    workspaces: Type.Array(
+      Type.Object({
+        id: Type.String(),
+        name: Type.String(),
+        state: Type.String(),
+        warning: Type.Union([Type.Boolean(), Type.Null()], {
+          description: 'True when any fresh disk is full enough to warn. Null if incomplete and no fresh disk warns.',
+        }),
+        disks: Type.Array(disk),
+      }),
+    ),
+  },
+  {
+    examples: [
+      {
+        context: 'box',
+        checkedAt: '2026-12-22T18:00:00.000Z',
+        warningPercent: 85,
+        workspaces: [
+          {
+            id: 'f3a9c2e1',
+            name: 'demo',
+            state: 'running',
+            warning: true,
+            disks: [
+              {
+                mount: '/',
+                totalBytes: 10240000,
+                usedBytes: 8268800,
+                availableBytes: 1459200,
+                usePercent: 85,
+                measuredAt: '2026-12-22T17:59:50.000Z',
+                status: 'fresh',
+                reason: null,
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  },
+)
