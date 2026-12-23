@@ -26,6 +26,16 @@ export const ContextQuery = Type.Object(
   { additionalProperties: false },
 )
 
+export const ListQuery = Type.Object(
+  {
+    context: ContextQuery.properties.context,
+    fresh: Type.Optional(
+      Type.Boolean({ description: 'Ask the host now, instead of answering a list up to a minute old.' }),
+    ),
+  },
+  { additionalProperties: false },
+)
+
 export const WorkspaceParams = Type.Object({ name: Name }, { additionalProperties: false })
 
 export const Refusal = Type.Object(

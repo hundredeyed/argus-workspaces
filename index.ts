@@ -19,6 +19,8 @@ import { runExec, startExec } from './exec.ts'
 import type { ExecRequest, ExecResult } from './exec.ts'
 import { HvmdError, call, failureOf, request as hvmdRequest } from './hvmd.ts'
 import type { Transport } from './hvmd.ts'
+import { inventory } from './inventory.ts'
+import type { Inventory } from './inventory.ts'
 import * as S from './schemas.ts'
 
 export type { ExecResult, Files, HvmContext }
@@ -170,8 +172,25 @@ const workspaces: ArgusModule<WorkspacesApi, WorkspacesSettings> = async (app, c
     }
     return found
   }
-  const hvmd = (context: string | undefined, method: string, path: string, body?: unknown) =>
-    call(contextOf(context), transport, { method, path, ...(body !== undefined && { body }) })
+  const lists = inventory((context, signal) =>
+    call(context, transport, { method: 'GET', path: '/v1/workspaces', signal }),
+  )
+  app.addHook('onClose', async () => {
+    lists.close()
+  })
+  // What changes a workspace, run to its end: the lists kept from before are dropped.
+  const change: Change = async (run) => {
+    const done = lists.changing()
+    try {
+      return await run()
+    } finally {
+      done()
+    }
+  }
+  const hvmd = (context: string | undefined, method: string, path: string, body?: unknown) => {
+    const run = async () => call(contextOf(context), transport, { method, path, ...(body !== undefined && { body }) })
+    return method === 'GET' ? run() : change(run)
+  }
 
   // `hvm context ...`: the contexts file is hvm's own, so hvm changes it. Its refusal (`hvm: ...`) is a 400.
   const contextCommand = async (args: string[]): Promise<HvmContext[]> => {
@@ -186,7 +205,7 @@ const workspaces: ArgusModule<WorkspacesApi, WorkspacesSettings> = async (app, c
     return readAll()
   }
 
-  routes(app, { contextOf, hvmd, contextCommand, readAll, transport, config })
+  routes(app, { contextOf, hvmd, contextCommand, readAll, transport, config, lists, change })
 
   return {
     contexts: () => readAll(),
@@ -200,9 +219,8 @@ const workspaces: ArgusModule<WorkspacesApi, WorkspacesSettings> = async (app, c
         ...(command.timeoutMs !== undefined && { timeoutMs: command.timeoutMs }),
       }),
     apply: async (files, opts = {}) => {
-      const result = await runApply(config.hvm, contextOf(opts.context).name, files, opts, (line) =>
-        opts.onLine?.(line),
-      )
+      const { name } = contextOf(opts.context)
+      const result = await change(() => runApply(config.hvm, name, files, opts, (line) => opts.onLine?.(line)))
       return result.code
     },
   }
@@ -255,6 +273,8 @@ const lines = async (
   return reply.header('content-type', 'application/x-ndjson').send(out)
 }
 
+type Change = <T>(run: () => Promise<T>) => Promise<T>
+
 interface Deps {
   contextOf: (name: string | undefined) => HvmContext
   hvmd: (context: string | undefined, method: string, path: string, body?: unknown) => Promise<unknown>
@@ -262,6 +282,8 @@ interface Deps {
   readAll: () => HvmContext[]
   transport: Transport
   config: WorkspacesSettings
+  lists: Inventory
+  change: Change
 }
 
 function routes(app: ArgusApp, d: Deps): void {
@@ -364,7 +386,7 @@ function routes(app: ArgusApp, d: Deps): void {
     async (request, reply) => plain(() => hvmd(request.query.context, 'GET', '/v1/version'), reply),
   )
 
-  const monitor = diskMonitor(d.transport)
+  const monitor = diskMonitor(d.transport, d.lists)
   app.addHook('onClose', async () => {
     monitor.close()
   })
@@ -373,7 +395,7 @@ function routes(app: ArgusApp, d: Deps): void {
     {
       schema: {
         description:
-          'Guest filesystem usage for every workspace in a context. Samples running guests only. Warns at 85% on any fresh disk.',
+          'Guest filesystem usage for every workspace in a context. Samples running guests only, about once a minute while someone asks: measuredAt says when. Warns at 85% on any fresh disk.',
         querystring: S.ContextQuery,
         response: { 200: S.DiskReport, ...errors },
       },
@@ -389,13 +411,20 @@ function routes(app: ArgusApp, d: Deps): void {
     {
       ...asItCame,
       schema: {
-        description: "The context's workspaces, with their state, sizes and address (hvm ls).",
+        description:
+          "The context's workspaces, with their state, sizes and address (hvm ls). The list may be up to a minute old (the Age header says how many seconds), never older than a change made through this server; fresh=true asks the host now.",
         agent: 'read',
-        querystring: S.ContextQuery,
+        querystring: S.ListQuery,
         response: { 200: S.Passed.Workspaces, ...errors },
       },
     },
-    async (request, reply) => plain(() => hvmd(request.query.context, 'GET', '/v1/workspaces'), reply),
+    async (request, reply) =>
+      plain(async () => {
+        const { context, fresh } = request.query
+        const { value, at } = await d.lists.read(d.contextOf(context), fresh === true ? 0 : undefined)
+        reply.header('Age', Math.max(0, Math.floor((Date.now() - at) / 1000)))
+        return value
+      }, reply),
   )
 
   app.get(
@@ -422,6 +451,8 @@ function routes(app: ArgusApp, d: Deps): void {
     path: string,
     type: string,
   ) => {
+    // A stream that changes a workspace (a start) has changed it when it ends.
+    const done = method === 'GET' ? undefined : d.lists.changing()
     try {
       const answer = await hvmdRequest(d.contextOf(context), d.transport, { method, path })
       if (answer.kind === 'upgrade') {
@@ -429,8 +460,10 @@ function routes(app: ArgusApp, d: Deps): void {
         throw new HvmdError(502, 'WORKSPACES_HVMD_FAILED', 'hvmd switched protocols on a plain request')
       }
       if ((answer.response.statusCode ?? 500) >= 400) throw await failureOf(answer.response)
+      if (done !== undefined) answer.response.once('close', done)
       return await reply.header('content-type', type).send(answer.response)
     } catch (err) {
+      done?.()
       return refuse(reply, err)
     }
   }
@@ -779,7 +812,7 @@ function routes(app: ArgusApp, d: Deps): void {
         const files: Files = { yaml, dockerfile, ...(secrets !== undefined && { secrets }) }
         // The files are checked before the answer starts, so a bad one is a 400, not a line.
         checkYaml(yaml)
-        return await lines(reply, (onLine) => runApply(d.config.hvm, context, files, flags, onLine))
+        return await lines(reply, (onLine) => d.change(() => runApply(d.config.hvm, context, files, flags, onLine)))
       } catch (err) {
         return refuse(reply, err)
       }
@@ -805,12 +838,14 @@ function routes(app: ArgusApp, d: Deps): void {
         const context = d.contextOf(request.query.context).name
         checkYaml(yaml)
         return await lines(reply, (onLine) =>
-          runSecrets(
-            d.config.hvm,
-            context,
-            { yaml, ...(secrets !== undefined && { secrets }) },
-            check === true,
-            onLine,
+          d.change(() =>
+            runSecrets(
+              d.config.hvm,
+              context,
+              { yaml, ...(secrets !== undefined && { secrets }) },
+              check === true,
+              onLine,
+            ),
           ),
         )
       } catch (err) {

@@ -2,7 +2,8 @@ import type { Static } from '@fastify/type-provider-typebox'
 
 import type { HvmContext } from './contexts.ts'
 import { runExec } from './exec.ts'
-import { call, HvmdError, type Transport } from './hvmd.ts'
+import { HvmdError, type Transport } from './hvmd.ts'
+import { AHEAD_MS, hostKey, type Inventory } from './inventory.ts'
 import type { DiskReport } from './schemas.ts'
 
 type Report = Static<typeof DiskReport>
@@ -94,11 +95,30 @@ export function parseDisks(stdout: string, mounts: string[]) {
 }
 
 type Probe = (context: HvmContext, vm: Guest, signal: AbortSignal) => Promise<string>
-type List = (context: HvmContext, signal: AbortSignal) => Promise<unknown>
+// ahead: for the sample taken before the next ask, a list kept since the last one is too old.
+type List = (context: HvmContext, signal: AbortSignal, ahead: boolean) => Promise<unknown>
 
-export function diskMonitor(transport: Transport) {
+// How old a list the sample taken ahead may use: one refreshed ahead for GET /ws at about the same time.
+const aheadListAge = 10000
+
+// The promise's outcome, or a rejection once the signal aborts; what it waits for goes on.
+function until<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  return new Promise((resolve, reject) => {
+    signal.addEventListener(
+      'abort',
+      () => {
+        reject(new Error('aborted'))
+      },
+      { once: true },
+    )
+    promise.then(resolve, reject)
+  })
+}
+
+export function diskMonitor(transport: Transport, lists: Inventory) {
   return monitor(
-    (context, signal) => call(context, transport, { method: 'GET', path: '/v1/workspaces', signal }),
+    async (context, signal, ahead) =>
+      (await until(lists.peek(context, ahead ? aheadListAge : undefined), signal)).value,
     async (context, vm, signal) => {
       const execute = (owner?: number) =>
         runExec(
@@ -153,9 +173,10 @@ function disk(entry: Entry, mount: string, now: number): Disk {
   }
 }
 
-export function monitor(list: List, probe: Probe, now = Date.now, timeoutMs = deadline) {
+export function monitor(list: List, probe: Probe, now = Date.now, timeoutMs = deadline, aheadMs = AHEAD_MS) {
   const entries = new Map<string, Map<string, Entry>>()
   const loading = new Map<string, Promise<Guest[]>>()
+  const ahead = new Map<string, NodeJS.Timeout>()
   const closing = new AbortController()
   const queue: (() => Promise<void>)[] = []
   let active = 0
@@ -172,8 +193,8 @@ export function monitor(list: List, probe: Probe, now = Date.now, timeoutMs = de
     }
   }
 
-  function schedule(context: HvmContext, vm: Guest, entry: Entry) {
-    if (entry.job || now() < entry.next || queue.length >= 128 || closing.signal.aborted) return
+  function schedule(context: HvmContext, vm: Guest, entry: Entry, early: boolean) {
+    if (entry.job || (!early && now() < entry.next) || queue.length >= 128 || closing.signal.aborted) return
     const cancel = new AbortController()
     const cancelled = () => cancel.signal.aborted || closing.signal.aborted
     entry.cancel = cancel
@@ -206,11 +227,11 @@ export function monitor(list: List, probe: Probe, now = Date.now, timeoutMs = de
     pump()
   }
 
-  function load(context: HvmContext, key: string) {
+  function load(context: HvmContext, key: string, early: boolean) {
     const existing = loading.get(key)
     if (existing) return existing
     const signal = AbortSignal.any([closing.signal, AbortSignal.timeout(timeoutMs)])
-    const pending = list(context, signal)
+    const pending = list(context, signal, early)
       .then(inventory)
       .catch((err: unknown) => {
         if (signal.aborted) throw new HvmdError(504, 'WORKSPACES_TIMEOUT', 'Guest inventory timed out')
@@ -224,45 +245,67 @@ export function monitor(list: List, probe: Probe, now = Date.now, timeoutMs = de
     return pending
   }
 
+  // The host's workspaces, each with its samples, and a probe started for every running one that is due. early: probed
+  // before it is due, ahead of the next ask.
+  async function update(context: HvmContext, key: string, early: boolean) {
+    const vms = await load(context, key, early)
+    const guests = entries.get(key) ?? new Map<string, Entry>()
+    entries.set(key, guests)
+    const ids = new Set(vms.map((vm) => vm.id))
+    for (const [place, cache] of entries) {
+      for (const [id, entry] of cache) {
+        if ((place === key && !ids.has(id)) || now() - entry.lastSeen > 30 * interval) {
+          entry.cancel?.abort()
+          cache.delete(id)
+        }
+      }
+      if (!cache.size && place !== key) entries.delete(place)
+    }
+    return vms.map((vm) => {
+      let entry = guests.get(vm.id)
+      const running = vm.state === 'running'
+      if (!entry || entry.revision !== vm.revision || entry.running !== running) {
+        entry?.cancel?.abort()
+        entry = {
+          samples: entry?.samples ?? new Map<string, { at: number; values: Values }>(),
+          problems: new Map<string, string>(),
+          running,
+          next: 0,
+          revision: vm.revision,
+          lastSeen: now(),
+        }
+        for (const mount of vm.mounts) entry.problems.set(mount, 'pending')
+        guests.set(vm.id, entry)
+      }
+      entry.lastSeen = now()
+      if (running) schedule(context, vm, entry, early)
+      return { vm, entry }
+    })
+  }
+
+  // Clients ask about once a minute, just when a sample is due: each would wait for its probes. So an ask has the next
+  // samples taken once, ahead of the ask after it, which then also gets ones well within their two minutes.
+  function planAhead(context: HvmContext, key: string) {
+    if (ahead.has(key) || closing.signal.aborted) return
+    const timer = setTimeout(() => {
+      ahead.delete(key)
+      // A failure shows in the next report, which asks again.
+      update(context, key, true).catch(() => undefined)
+    }, aheadMs)
+    timer.unref()
+    ahead.set(key, timer)
+  }
+
   return {
     close() {
       closing.abort()
+      for (const timer of ahead.values()) clearTimeout(timer)
+      ahead.clear()
     },
     async report(context: HvmContext): Promise<Report> {
-      const key = JSON.stringify([context.name, context.ssh, context.socket])
-      const vms = await load(context, key)
-      const guests = entries.get(key) ?? new Map<string, Entry>()
-      entries.set(key, guests)
-      const ids = new Set(vms.map((vm) => vm.id))
-      for (const [place, cache] of entries) {
-        for (const [id, entry] of cache) {
-          if ((place === key && !ids.has(id)) || now() - entry.lastSeen > 30 * interval) {
-            entry.cancel?.abort()
-            cache.delete(id)
-          }
-        }
-        if (!cache.size && place !== key) entries.delete(place)
-      }
-      const rows = vms.map((vm) => {
-        let entry = guests.get(vm.id)
-        const running = vm.state === 'running'
-        if (!entry || entry.revision !== vm.revision || entry.running !== running) {
-          entry?.cancel?.abort()
-          entry = {
-            samples: entry?.samples ?? new Map<string, { at: number; values: Values }>(),
-            problems: new Map<string, string>(),
-            running,
-            next: 0,
-            revision: vm.revision,
-            lastSeen: now(),
-          }
-          for (const mount of vm.mounts) entry.problems.set(mount, 'pending')
-          guests.set(vm.id, entry)
-        }
-        entry.lastSeen = now()
-        if (running) schedule(context, vm, entry)
-        return { vm, entry }
-      })
+      const key = hostKey(context)
+      planAhead(context, key)
+      const rows = await update(context, key, false)
       const timer = Promise.withResolvers<undefined>()
       const end = setTimeout(() => {
         timer.resolve(undefined)

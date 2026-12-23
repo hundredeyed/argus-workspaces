@@ -562,6 +562,33 @@ test('guest disk reports use socket and SSH separately, preserve /ws and never s
   assert.ok(!fake.requests.some((req) => req.url.includes('/start')))
 })
 
+test('the list of workspaces is asked of the host once for every asker, and again after a change made here', async () => {
+  const { app, fake } = await rig()
+  const asked = () => fake.requests.filter((r) => r.method === 'GET' && r.url === '/v1/workspaces').length
+  const state = async (query = '') => {
+    const r = await get(app, `/api/workspaces/ws${query}`)
+    assert.equal(r.statusCode, 200, r.body)
+    assert.match(String(r.headers.age), /^\d+$/)
+    return r.json()[0].state as string
+  }
+  assert.deepEqual(await Promise.all([state(), state(), state('?context=box')]), ['running', 'running', 'running'])
+  assert.equal((await get(app, '/api/workspaces/disks')).statusCode, 200)
+  assert.equal(asked(), 1, 'the disks report uses the same list')
+  await state('?fresh=true')
+  assert.equal(asked(), 2)
+  await state('?context=default')
+  assert.equal(asked(), 3, 'another context is another list')
+
+  await send(app, 'POST', '/api/workspaces/ws/demo/stop')
+  assert.equal(await state(), 'stopped')
+  assert.equal(await state(), 'stopped')
+  assert.equal(asked(), 4)
+  assert.equal((await send(app, 'POST', '/api/workspaces/ws/demo/start')).statusCode, 200)
+  assert.equal(await state(), 'running', 'a start answers as a stream: the change ends with it')
+  assert.equal(await state(), 'running')
+  assert.equal(asked(), 5)
+})
+
 test('a guest that never upgrades the disk probe times out and releases its socket', { timeout: 10000 }, async () => {
   const { app, fake } = await rig()
   fake.stallProbe = true

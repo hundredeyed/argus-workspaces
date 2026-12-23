@@ -165,6 +165,11 @@ curl -s -H "Authorization: Bearer $(argus token)" http://127.0.0.1:7700/api/work
 curl -s -H "Authorization: Bearer $(argus token)" http://127.0.0.1:7700/api/workspaces/ws/demo
 ```
 
+The list of `/ws` may be up to a minute old: one list per host is kept and shared by everyone who asks (the `Age`
+header says how many seconds old it is). A change made through this server (start, stop, suspend, apply, ...) drops it, so
+the next list has the change; one made elsewhere, with `hvm` in a terminal say, may show up to a minute later. Add
+`?fresh=true` to ask the host now. `/ws/demo` always asks the host.
+
 `/ws` answers an array of workspaces, `/ws/demo` one, as hvmd reports it (here trimmed to the main fields):
 
 ```json
@@ -560,7 +565,9 @@ are hvm's, so the `hvm` command line sees the same ones.
 ## Failure modes
 
 The disks endpoint samples on demand. A guest failure affects only that VM or mount. The module runs at most three
-probes at once across contexts, at most once per minute per running VM. Inventory and each probe have separate
+probes at once across contexts. A report probes a running VM whose last sample is a minute old or more, and each
+report has the next samples taken once, 40 seconds later: a client that polls about once a minute finds them ready,
+some twenty seconds old, and nothing is probed once nobody asks. Inventory and each probe have separate
 four-second deadlines. After inventory, the response waits up to 4.5 seconds for probes. Remaining probes can
 finish in the background. Non-running workspaces never receive an exec. Only the authenticated operator route
 is exposed for this operation. Existing list and inspect requests never trigger sampling.
@@ -576,7 +583,11 @@ is exposed for this operation. Existing list and inspect requests never trigger 
 - **One connection per request**: each request opens its own connection to hvmd, over its own ssh for a remote
   context. With the default `sshOptions`, ssh's ControlMaster keeps one ssh session per host and the requests share it,
   so only the first request in five minutes pays for the ssh handshake. `ConnectTimeout=10` bounds a connect; the
-  module sets no other time limit on hvmd's answers, so a host that hangs keeps the request waiting.
+  module sets no other time limit on hvmd's answers, so a host that hangs keeps the request waiting; only the list of
+  workspaces is given up after 15 seconds (504 `WORKSPACES_TIMEOUT`).
+- **Lists of workspaces are shared**: `GET /ws` and `GET /disks` use one list per host, kept for a minute and refreshed
+  once, 40 seconds after `GET /ws` asked. When that refresh fails the list is dropped, so the next request asks the
+  host and answers its failure.
 - **hvmd's refusals** keep hvmd's status and message: 400 `WORKSPACES_BAD_REQUEST`, 403 `WORKSPACES_FORBIDDEN`, 404
   `WORKSPACES_NOT_FOUND` (`no such workspace: nope`), 409 `WORKSPACES_CONFLICT` (wrong state, busy, a name taken), 5xx
   `WORKSPACES_HVMD_FAILED` (502 when the guest or a hook failed), any other status `WORKSPACES_<status>`.
